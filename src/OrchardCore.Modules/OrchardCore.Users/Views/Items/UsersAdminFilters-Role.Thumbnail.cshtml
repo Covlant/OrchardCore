@@ -4,11 +4,7 @@
 }
 
 <h4 class="card-title">@T["Role"]</h4>
-<div class="ocat-wrapper">
-    <div class="ocat-end-offset">
-        <pre class="mb-0">@(term?.ToString() ?? "role:...")</pre>
-    </div>
-</div>
+<pre class="mb-3">@(term?.ToString() ?? "role:...")</pre>
 <p>@T["Filters on a role name."]</p>
 <div class="d-block text-end">
     <span>

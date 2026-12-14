@@ -1,15 +1,15 @@
-using System.Text.Json.Nodes;
+using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Localization;
+using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Localization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using OrchardCore.DisplayManagement.Notify;
-using OrchardCore.Email;
 using OrchardCore.Environment.Shell;
 using OrchardCore.Modules;
 using OrchardCore.Mvc.Core.Utilities;
@@ -17,7 +17,6 @@ using OrchardCore.Settings;
 using OrchardCore.Users.Events;
 using OrchardCore.Users.Handlers;
 using OrchardCore.Users.Models;
-using OrchardCore.Users.Services;
 using OrchardCore.Users.ViewModels;
 
 namespace OrchardCore.Users.Controllers;
@@ -29,13 +28,13 @@ public sealed class ExternalAuthenticationsController : AccountBaseController
     private readonly UserManager<IUser> _userManager;
     private readonly ILogger _logger;
     private readonly IDataProtectionProvider _dataProtectionProvider;
+    private readonly IDistributedCache _distributedCache;
     private readonly ISiteService _siteService;
-    private readonly IEnumerable<ILoginFormEvent> _loginFormEvents;
+    private readonly IEnumerable<ILoginFormEvent> _accountEvents;
     private readonly IShellFeaturesManager _shellFeaturesManager;
-    private readonly IEmailAddressValidator _emailAddressValidator;
-    private readonly IUserService _userService;
     private readonly INotifier _notifier;
-    private readonly IEnumerable<IExternalLoginEventHandler> _externalLoginEventHandlers;
+    private readonly IEnumerable<IExternalLoginEventHandler> _externalLoginHandlers;
+    private readonly RegistrationOptions _registrationOptions;
     private readonly ExternalLoginOptions _externalLoginOption;
     private readonly IdentityOptions _identityOptions;
 
@@ -47,29 +46,29 @@ public sealed class ExternalAuthenticationsController : AccountBaseController
         UserManager<IUser> userManager,
         ILogger<ExternalAuthenticationsController> logger,
         IDataProtectionProvider dataProtectionProvider,
+        IDistributedCache distributedCache,
         ISiteService siteService,
         IHtmlLocalizer<ExternalAuthenticationsController> htmlLocalizer,
         IStringLocalizer<ExternalAuthenticationsController> stringLocalizer,
-        IEnumerable<ILoginFormEvent> loginFormEvents,
+        IEnumerable<ILoginFormEvent> accountEvents,
         IShellFeaturesManager shellFeaturesManager,
-        IEmailAddressValidator emailAddressValidator,
-        IUserService userService,
         INotifier notifier,
-        IEnumerable<IExternalLoginEventHandler> externalLoginEventHandlers,
+        IEnumerable<IExternalLoginEventHandler> externalLoginHandlers,
         IOptions<ExternalLoginOptions> externalLoginOption,
+        IOptions<RegistrationOptions> registrationOptions,
         IOptions<IdentityOptions> identityOptions)
     {
         _signInManager = signInManager;
         _userManager = userManager;
         _logger = logger;
         _dataProtectionProvider = dataProtectionProvider;
+        _distributedCache = distributedCache;
         _siteService = siteService;
-        _loginFormEvents = loginFormEvents;
+        _accountEvents = accountEvents;
         _shellFeaturesManager = shellFeaturesManager;
-        _emailAddressValidator = emailAddressValidator;
-        _userService = userService;
         _notifier = notifier;
-        _externalLoginEventHandlers = externalLoginEventHandlers;
+        _externalLoginHandlers = externalLoginHandlers;
+        _registrationOptions = registrationOptions.Value;
         _externalLoginOption = externalLoginOption.Value;
         _identityOptions = identityOptions.Value;
 
@@ -79,6 +78,7 @@ public sealed class ExternalAuthenticationsController : AccountBaseController
 
     [HttpPost]
     [AllowAnonymous]
+    [ValidateAntiForgeryToken]
     public IActionResult ExternalLogin(string provider, string returnUrl = null)
     {
         // Request a redirect to the external login provider.
@@ -94,18 +94,15 @@ public sealed class ExternalAuthenticationsController : AccountBaseController
         if (remoteError != null)
         {
             _logger.LogError("Error from external provider: {Error}", remoteError);
-
             ModelState.AddModelError(string.Empty, S["An error occurred in external provider."]);
 
             return RedirectToLogin(returnUrl);
         }
 
         var info = await _signInManager.GetExternalLoginInfoAsync();
-
         if (info == null)
         {
             _logger.LogError("Could not get external login info.");
-
             ModelState.AddModelError(string.Empty, S["An error occurred in external provider."]);
 
             return RedirectToLogin(returnUrl);
@@ -117,160 +114,146 @@ public sealed class ExternalAuthenticationsController : AccountBaseController
 
         if (iUser != null)
         {
-            _logger.LogInformation("Found user using external provider and provider key.");
-
-            await _loginFormEvents.InvokeAsync((e, user, modelState) => e.LoggingInAsync(user.UserName, (key, message) => modelState.AddModelError(key, message)), iUser, ModelState, _logger);
-
-            if (ModelState.IsValid)
+            if (!await AddConfirmEmailErrorAsync(iUser) && !AddUserEnabledError(iUser, S))
             {
-                foreach (var loginFormEvent in _loginFormEvents)
-                {
-                    var loginResult = await loginFormEvent.ValidatingLoginAsync(iUser);
+                await _accountEvents.InvokeAsync((e, user, modelState) => e.LoggingInAsync(user.UserName, (key, message) => modelState.AddModelError(key, message)), iUser, ModelState, _logger);
 
-                    if (loginResult != null)
-                    {
-                        return loginResult;
-                    }
-                }
-
-                var signInResult = await ExternalSignInAsync(iUser, info);
-
+                var signInResult = await ExternalLoginSignInAsync(iUser, info);
                 if (signInResult.Succeeded)
                 {
                     return await LoggedInActionResultAsync(iUser, returnUrl, info);
                 }
-            }
-
-            ModelState.AddModelError(string.Empty, S["Invalid login attempt."]);
-
-            return RedirectToLogin(returnUrl);
-        }
-
-        var email = info.GetEmail();
-
-        if (_identityOptions.User.RequireUniqueEmail && !string.IsNullOrWhiteSpace(email))
-        {
-            iUser = await _userManager.FindByEmailAsync(email);
-        }
-
-        ViewData["ReturnUrl"] = returnUrl;
-        ViewData["LoginProvider"] = info.LoginProvider;
-
-        if (iUser != null)
-        {
-            _logger.LogInformation("Found external user using email. Attempt to link them to existing user.");
-
-            foreach (var loginFormEvent in _loginFormEvents)
-            {
-                var loginResult = await loginFormEvent.ValidatingLoginAsync(iUser);
-
-                if (loginResult != null)
+                else
                 {
-                    return loginResult;
+                    ModelState.AddModelError(string.Empty, S["Invalid login attempt."]);
                 }
             }
-
-            // Link external login to an existing user.
-            ViewData["UserName"] = iUser.UserName;
-
-            return View(nameof(LinkExternalLogin));
         }
-
-        var settings = await _siteService.GetSettingsAsync<ExternalRegistrationSettings>();
-
-        if (settings.DisableNewRegistrations)
+        else
         {
-            await _notifier.ErrorAsync(H["New registrations are disabled for this site."]);
+            var email = info.GetEmail();
 
-            await _loginFormEvents.InvokeAsync(e => e.LoggingInFailedAsync("External User"), _logger);
-
-            return RedirectToLogin(returnUrl);
-        }
-
-        var externalLoginViewModel = new RegisterExternalLoginViewModel
-        {
-            NoPassword = settings.NoPassword,
-            NoEmail = settings.NoEmail,
-            NoUsername = settings.NoUsername,
-
-            UserName = await GenerateUsernameAsync(info),
-            Email = email,
-        };
-
-        // The user doesn't exist and no information required, we can create the account locally
-        // instead of redirecting to the ExternalLogin.
-        var noInformationRequired = settings.NoPassword &&
-            settings.NoEmail &&
-            settings.NoUsername;
-
-        if (noInformationRequired)
-        {
-            _logger.LogInformation("Auto registering an external user using password-less method.");
-
-            iUser = await _userService.RegisterAsync(new RegisterUserForm()
+            if (_identityOptions.User.RequireUniqueEmail && !string.IsNullOrWhiteSpace(email))
             {
-                UserName = externalLoginViewModel.UserName,
-                Email = externalLoginViewModel.Email,
-                Password = null,
-            }, ModelState.AddModelError);
-
-            // If the registration was successful we can link the external provider and redirect the user.
-            if (iUser == null || !ModelState.IsValid)
-            {
-                _logger.LogError("Unable to create internal account and link it to the external user.");
-
-                await _notifier.ErrorAsync(H["Unable to create internal account and link it to the external user."]);
-
-                return View(nameof(RegisterExternalLogin), externalLoginViewModel);
+                iUser = await _userManager.FindByEmailAsync(email);
             }
 
-            var identityResult = await _userManager.AddLoginAsync(iUser, new UserLoginInfo(info.LoginProvider, info.ProviderKey, info.ProviderDisplayName));
+            ViewData["ReturnUrl"] = returnUrl;
+            ViewData["LoginProvider"] = info.LoginProvider;
 
-            if (identityResult.Succeeded)
+            if (iUser != null)
             {
-                if (_logger.IsEnabled(LogLevel.Information))
+                if (iUser is User userToLink && _registrationOptions.UsersMustValidateEmail && !userToLink.EmailConfirmed)
                 {
-                    _logger.LogInformation(3, "User account linked to {LoginProvider} provider.", info.LoginProvider);
-                }
-
-                // The login info must be linked before we consider a redirect, or the login info is lost.
-                if (iUser is User user)
-                {
-                    foreach (var loginFormEvent in _loginFormEvents)
-                    {
-                        var loginResult = await loginFormEvent.ValidatingLoginAsync(user);
-
-                        if (loginResult != null)
+                    return RedirectToAction(nameof(EmailConfirmationController.ConfirmEmailSent),
+                        new
                         {
-                            return loginResult;
-                        }
-                    }
+                            Area = UserConstants.Features.Users,
+                            Controller = typeof(EmailConfirmationController).ControllerName(),
+                            ReturnUrl = returnUrl,
+                        });
                 }
 
-                // We have created/linked to the local user, so we must verify the login.
-                // If it does not succeed, the user is not allowed to login
-                var signInResult = await ExternalSignInAsync(iUser, info);
+                // Link external login to an existing user.
+                ViewData["UserName"] = iUser.UserName;
 
-                if (signInResult.Succeeded)
-                {
-                    return await LoggedInActionResultAsync(iUser, returnUrl, info);
-                }
-
-                ModelState.AddModelError(string.Empty, S["Invalid login attempt."]);
-
-                return RedirectToLogin(returnUrl);
+                return View(nameof(LinkExternalLogin));
             }
 
-            _logger.LogError("Unable to add external provider to a user: {LoginProvider} provider.", info.LoginProvider);
+            var settings = await _siteService.GetSettingsAsync<ExternalRegistrationSettings>();
 
-            AddErrorsToModelState(identityResult.Errors);
+            if (settings.DisableNewRegistrations)
+            {
+                await _notifier.ErrorAsync(H["New registrations are disabled for this site."]);
+
+                return RedirectToLogin();
+            }
+
+            var externalLoginViewModel = new RegisterExternalLoginViewModel
+            {
+                NoPassword = settings.NoPassword,
+                NoEmail = settings.NoEmail,
+                NoUsername = settings.NoUsername,
+
+                UserName = await GenerateUsernameAsync(info),
+                Email = info.GetEmail(),
+            };
+
+            // The user doesn't exist and no information required, we can create the account locally
+            // instead of redirecting to the ExternalLogin.
+            var noInformationRequired = settings.NoPassword &&
+                settings.NoEmail &&
+                settings.NoUsername;
+
+            if (noInformationRequired)
+            {
+                iUser = await this.RegisterUser(new RegisterUserForm()
+                {
+                    UserName = externalLoginViewModel.UserName,
+                    Email = externalLoginViewModel.Email,
+                    Password = null,
+                }, S["Confirm your account"], _logger);
+
+                // If the registration was successful we can link the external provider and redirect the user.
+                if (iUser != null)
+                {
+                    var identityResult = await _signInManager.UserManager.AddLoginAsync(iUser, new UserLoginInfo(info.LoginProvider, info.ProviderKey, info.ProviderDisplayName));
+                    if (identityResult.Succeeded)
+                    {
+                        _logger.LogInformation(3, "User account linked to {LoginProvider} provider.", info.LoginProvider);
+
+                        // The login info must be linked before we consider a redirect, or the login info is lost.
+                        if (iUser is User user)
+                        {
+                            if (_registrationOptions.UsersMustValidateEmail && !user.EmailConfirmed)
+                            {
+                                return RedirectToAction(nameof(EmailConfirmationController.ConfirmEmailSent),
+                                    new
+                                    {
+                                        Area = UserConstants.Features.Users,
+                                        Controller = typeof(EmailConfirmationController).ControllerName(),
+                                        ReturnUrl = returnUrl,
+                                    });
+                            }
+
+                            if (_registrationOptions.UsersAreModerated && !user.IsEnabled)
+                            {
+                                return RedirectToAction(nameof(RegistrationController.RegistrationPending),
+                                    new
+                                    {
+                                        Area = UserConstants.Features.Users,
+                                        Controller = typeof(RegistrationController).ControllerName(),
+                                        ReturnUrl = returnUrl,
+                                    });
+                            }
+                        }
+
+                        // We have created/linked to the local user, so we must verify the login.
+                        // If it does not succeed, the user is not allowed to login
+                        var signInResult = await ExternalLoginSignInAsync(iUser, info);
+                        if (signInResult.Succeeded)
+                        {
+                            return await LoggedInActionResultAsync(iUser, returnUrl, info);
+                        }
+
+                        ModelState.AddModelError(string.Empty, S["Invalid login attempt."]);
+
+                        return RedirectToLogin(returnUrl);
+                    }
+
+                    AddIdentityErrors(identityResult);
+                }
+            }
+
+            return View(nameof(RegisterExternalLogin), externalLoginViewModel);
         }
 
-        return View(nameof(RegisterExternalLogin), externalLoginViewModel);
+        return RedirectToLogin(returnUrl);
     }
 
     [HttpPost]
     [AllowAnonymous]
+    [ValidateAntiForgeryToken]
     public async Task<IActionResult> RegisterExternalLogin(RegisterExternalLoginViewModel model, string returnUrl = null)
     {
         var settings = await _siteService.GetSettingsAsync<ExternalRegistrationSettings>();
@@ -298,52 +281,81 @@ public sealed class ExternalAuthenticationsController : AccountBaseController
         model.NoEmail = settings.NoEmail;
         model.NoUsername = settings.NoUsername;
 
-        UpdateAndValidateEmail(model, info, settings.NoEmail);
-        await UpdateAndValidateUserNameAsync(model, info, settings.NoUsername);
-        await UpdateAndValidatePasswordAsync(model, settings.NoPassword);
+        ModelState.Clear();
 
-        if (ModelState.IsValid)
+        if (model.NoEmail && string.IsNullOrWhiteSpace(model.Email))
         {
-            var iUser = await _userService.RegisterAsync(
+            model.Email = info.Principal.FindFirstValue(ClaimTypes.Email) ?? info.Principal.FindFirstValue("email");
+        }
+
+        if (model.NoUsername && string.IsNullOrWhiteSpace(model.UserName))
+        {
+            model.UserName = await GenerateUsernameAsync(info);
+        }
+
+        if (model.NoPassword)
+        {
+            model.Password = null;
+            model.ConfirmPassword = null;
+        }
+
+        if (TryValidateModel(model) && ModelState.IsValid)
+        {
+            var iUser = await this.RegisterUser(
                 new RegisterUserForm()
                 {
                     UserName = model.UserName,
                     Email = model.Email,
                     Password = model.Password,
-                }, ModelState.AddModelError);
+                }, S["Confirm your account"], _logger);
 
-            if (iUser is not null && ModelState.IsValid)
+            if (iUser is null)
             {
-                var identityResult = await _userManager.AddLoginAsync(iUser, new UserLoginInfo(info.LoginProvider, info.ProviderKey, info.ProviderDisplayName));
-
+                ModelState.AddModelError(string.Empty, "Registration Failed.");
+            }
+            else
+            {
+                var identityResult = await _signInManager.UserManager.AddLoginAsync(iUser, new UserLoginInfo(info.LoginProvider, info.ProviderKey, info.ProviderDisplayName));
                 if (identityResult.Succeeded)
                 {
-                    if (_logger.IsEnabled(LogLevel.Information))
-                    {
-                        _logger.LogInformation(3, "User account linked to {LoginProvider} provider.", info.LoginProvider);
-                    }
+                    _logger.LogInformation(3, "User account linked to {LoginProvider} provider.", info.LoginProvider);
 
-                    foreach (var loginFormEvent in _loginFormEvents)
+                    // The login info must be linked before we consider a redirect, or the login info is lost.
+                    if (iUser is User user)
                     {
-                        var loginResult = await loginFormEvent.ValidatingLoginAsync(iUser);
-
-                        if (loginResult != null)
+                        if (_registrationOptions.UsersMustValidateEmail && !user.EmailConfirmed)
                         {
-                            return loginResult;
+                            return RedirectToAction(nameof(EmailConfirmationController.ConfirmEmailSent),
+                                new
+                                {
+                                    Area = UserConstants.Features.Users,
+                                    Controller = typeof(EmailConfirmationController).ControllerName(),
+                                    ReturnUrl = returnUrl,
+                                });
+                        }
+
+                        if (_registrationOptions.UsersAreModerated && !user.IsEnabled)
+                        {
+                            return RedirectToAction(nameof(RegistrationController.RegistrationPending),
+                                new
+                                {
+                                    Area = UserConstants.Features.Users,
+                                    Controller = typeof(RegistrationController).ControllerName(),
+                                    ReturnUrl = returnUrl,
+                                });
                         }
                     }
 
-                    // we have created/linked to the local user, so we must verify the login.
-                    // If it does not succeed, the user is not allowed to login
-                    var signInResult = await ExternalSignInAsync(iUser, info);
-
+                    // we have created/linked to the local user, so we must verify the login. If it does not succeed,
+                    // the user is not allowed to login
+                    var signInResult = await ExternalLoginSignInAsync(iUser, info);
                     if (signInResult.Succeeded)
                     {
                         return await LoggedInActionResultAsync(iUser, returnUrl, info);
                     }
                 }
 
-                AddErrorsToModelState(identityResult.Errors);
+                AddIdentityErrors(identityResult);
             }
         }
 
@@ -352,6 +364,7 @@ public sealed class ExternalAuthenticationsController : AccountBaseController
 
     [HttpPost]
     [AllowAnonymous]
+    [ValidateAntiForgeryToken]
     public async Task<IActionResult> LinkExternalLogin(LinkExternalLoginViewModel model, string returnUrl = null)
     {
         var info = await _signInManager.GetExternalLoginInfoAsync();
@@ -370,15 +383,14 @@ public sealed class ExternalAuthenticationsController : AccountBaseController
             _logger.LogWarning("Suspicious login detected from external provider. {LoginProvider} with key [{ProviderKey}] for {Identity}",
                 info.LoginProvider, info.ProviderKey, info.Principal?.Identity?.Name);
 
-            return Redirect("~/");
+            return RedirectToLogin();
         }
 
         if (ModelState.IsValid)
         {
-            await _loginFormEvents.InvokeAsync((e, model, modelState) => e.LoggingInAsync(user.UserName, (key, message) => modelState.AddModelError(key, message)), model, ModelState, _logger);
+            await _accountEvents.InvokeAsync((e, model, modelState) => e.LoggingInAsync(user.UserName, (key, message) => modelState.AddModelError(key, message)), model, ModelState, _logger);
 
             var signInResult = await _signInManager.CheckPasswordSignInAsync(user, model.Password, false);
-
             if (!signInResult.Succeeded)
             {
                 user = null;
@@ -386,23 +398,18 @@ public sealed class ExternalAuthenticationsController : AccountBaseController
             }
             else
             {
-                var identityResult = await _userManager.AddLoginAsync(user, new UserLoginInfo(info.LoginProvider, info.ProviderKey, info.ProviderDisplayName));
-
+                var identityResult = await _signInManager.UserManager.AddLoginAsync(user, new UserLoginInfo(info.LoginProvider, info.ProviderKey, info.ProviderDisplayName));
                 if (identityResult.Succeeded)
                 {
-                    if (_logger.IsEnabled(LogLevel.Information))
-                    {
-                        _logger.LogInformation(3, "User account linked to {LoginProvider} provider.", info.LoginProvider);
-                    }
+                    _logger.LogInformation(3, "User account linked to {LoginProvider} provider.", info.LoginProvider);
                     // we have created/linked to the local user, so we must verify the login. If it does not succeed,
                     // the user is not allowed to login.
-                    if ((await ExternalSignInAsync(user, info)).Succeeded)
+                    if ((await ExternalLoginSignInAsync(user, info)).Succeeded)
                     {
                         return await LoggedInActionResultAsync(user, returnUrl, info);
                     }
                 }
-
-                AddErrorsToModelState(identityResult.Errors);
+                AddIdentityErrors(identityResult);
             }
         }
 
@@ -434,6 +441,7 @@ public sealed class ExternalAuthenticationsController : AccountBaseController
     }
 
     [HttpPost]
+    [ValidateAntiForgeryToken]
     public async Task<IActionResult> LinkLogin(string provider)
     {
         // Clear the existing external cookie to ensure a clean login process.
@@ -449,7 +457,6 @@ public sealed class ExternalAuthenticationsController : AccountBaseController
     public async Task<IActionResult> LinkLoginCallback()
     {
         var user = await _userManager.GetUserAsync(User);
-
         if (user == null)
         {
             _logger.LogError("Unable to load user with ID '{UserId}'.", _userManager.GetUserId(User));
@@ -458,7 +465,6 @@ public sealed class ExternalAuthenticationsController : AccountBaseController
         }
 
         var info = await _signInManager.GetExternalLoginInfoAsync();
-
         if (info == null)
         {
             _logger.LogError("Unexpected error occurred loading external login info for user '{UserName}'.", user.UserName);
@@ -467,7 +473,6 @@ public sealed class ExternalAuthenticationsController : AccountBaseController
         }
 
         var result = await _userManager.AddLoginAsync(user, new UserLoginInfo(info.LoginProvider, info.ProviderKey, info.ProviderDisplayName));
-
         if (!result.Succeeded)
         {
             _logger.LogError("Unexpected error occurred adding external login info for user '{UserName}'.", user.UserName);
@@ -477,27 +482,25 @@ public sealed class ExternalAuthenticationsController : AccountBaseController
 
         // Clear the existing external cookie to ensure a clean login process.
         await HttpContext.SignOutAsync(IdentityConstants.ExternalScheme);
-
         // Perform External Login SignIn.
-        await ExternalSignInAsync(user, info);
+        await ExternalLoginSignInAsync(user, info);
 
         return RedirectToAction(nameof(ExternalLogins));
     }
 
     [HttpPost]
+    [ValidateAntiForgeryToken]
     public async Task<IActionResult> RemoveLogin(RemoveLoginViewModel model)
     {
         var user = await _userManager.GetUserAsync(User);
-
         if (user == null || user is not User u)
         {
             _logger.LogError("Unable to load user with ID '{UserId}'.", _userManager.GetUserId(User));
 
-            return Redirect("~/");
+            return RedirectToLogin();
         }
 
         var result = await _userManager.RemoveLoginAsync(user, model.LoginProvider, model.ProviderKey);
-
         if (!result.Succeeded)
         {
             _logger.LogError("Unexpected error occurred removing external login info for user '{UserName}'.", user.UserName);
@@ -519,102 +522,30 @@ public sealed class ExternalAuthenticationsController : AccountBaseController
         return RedirectToAction(nameof(ExternalLogins));
     }
 
-    private async Task UpdateAndValidatePasswordAsync(RegisterExternalLoginViewModel model, bool noPassword)
+    private async Task<Microsoft.AspNetCore.Identity.SignInResult> ExternalLoginSignInAsync(IUser user, ExternalLoginInfo info)
     {
-        if (noPassword)
-        {
-            model.Password = null;
-            model.ConfirmPassword = null;
-
-            return;
-        }
-
-        if (string.IsNullOrWhiteSpace(model.Password))
-        {
-            ModelState.AddModelError(nameof(model.Password), S["Password is required!"]);
-        }
-        else if (model.Password != model.ConfirmPassword)
-        {
-            ModelState.AddModelError(nameof(model.ConfirmPassword), S["Confirm Password do not match"]);
-        }
-        else if (_userManager.PasswordValidators != null)
-        {
-            var user = new User();
-
-            foreach (var passwordValidator in _userManager.PasswordValidators)
-            {
-                var validationResult = await passwordValidator.ValidateAsync(_userManager, user, model.Password);
-
-                if (validationResult.Succeeded)
-                {
-                    continue;
-                }
-
-                foreach (var error in validationResult.Errors)
-                {
-                    ModelState.AddModelError(nameof(model.Password), error.Description);
-                }
-            }
-        }
-    }
-
-    private async Task UpdateAndValidateUserNameAsync(RegisterExternalLoginViewModel model, ExternalLoginInfo info, bool noUsername)
-    {
-        if (noUsername && string.IsNullOrWhiteSpace(model.UserName))
-        {
-            model.UserName = await GenerateUsernameAsync(info);
-        }
-
-        if (string.IsNullOrWhiteSpace(model.UserName))
-        {
-            ModelState.AddModelError(nameof(model.UserName), S["Username is required!"]);
-        }
-    }
-
-    private void UpdateAndValidateEmail(RegisterExternalLoginViewModel model, ExternalLoginInfo info, bool noEmail)
-    {
-        if (noEmail && string.IsNullOrWhiteSpace(model.Email))
-        {
-            model.Email = info.GetEmail();
-        }
-
-        if (string.IsNullOrWhiteSpace(model.Email))
-        {
-            ModelState.AddModelError(nameof(model.Email), S["Email is required!"]);
-        }
-        else if (!_emailAddressValidator.Validate(model.Email))
-        {
-            ModelState.AddModelError(nameof(model.Email), S["Invalid Email."]);
-        }
-    }
-
-    private async Task<Microsoft.AspNetCore.Identity.SignInResult> ExternalSignInAsync(IUser user, ExternalLoginInfo info)
-    {
-        _logger.LogInformation("Attempting to do an external sign in.");
-
-        var externalClaims = info.Principal.GetSerializableClaims().ToArray();
+        var externalClaims = info.Principal.GetSerializableClaims();
         var userRoles = await _userManager.GetRolesAsync(user);
         var userInfo = user as User;
 
-        var context = new UpdateUserContext(user, info.LoginProvider, externalClaims, userInfo.Properties.DeepClone() as JsonObject)
+        var context = new UpdateUserContext(user, info.LoginProvider, externalClaims, userInfo.Properties)
         {
             UserClaims = userInfo.UserClaims,
             UserRoles = userRoles,
         };
-
-        foreach (var externalLoginEventHandler in _externalLoginEventHandlers)
+        foreach (var item in _externalLoginHandlers)
         {
             try
             {
-                await externalLoginEventHandler.UpdateUserAsync(context);
+                await item.UpdateUserAsync(context);
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "The method {ExternalLoginHandler}.UpdateUserAsync(context) threw an exception", externalLoginEventHandler.GetType());
+                _logger.LogError(ex, "{ExternalLoginHandler}.UpdateUserAsync threw an exception", item.GetType());
             }
         }
 
-        if (await _userManager.UpdateUserPropertiesAsync(userInfo, context))
+        if (await UserManagerHelper.UpdateUserPropertiesAsync(_userManager, userInfo, context))
         {
             await _userManager.UpdateAsync(user);
         }
@@ -623,28 +554,25 @@ public sealed class ExternalAuthenticationsController : AccountBaseController
 
         if (result.Succeeded)
         {
-            await _loginFormEvents.InvokeAsync((e, user) => e.LoggedInAsync(user), user, _logger);
+            await _accountEvents.InvokeAsync((e, user) => e.LoggedInAsync(user), user, _logger);
 
             var identityResult = await _signInManager.UpdateExternalAuthenticationTokensAsync(info);
-
             if (!identityResult.Succeeded)
             {
                 _logger.LogError("Error updating the external authentication tokens.");
-
-                AddErrorsToModelState(identityResult.Errors);
             }
         }
         else
         {
-            await _loginFormEvents.InvokeAsync((e, user) => e.LoggingInFailedAsync(user), user, _logger);
+            await _accountEvents.InvokeAsync((e, user) => e.LoggingInFailedAsync(user), user, _logger);
         }
 
         return result;
     }
 
-    private void AddErrorsToModelState(IEnumerable<IdentityError> errors)
+    private void AddIdentityErrors(IdentityResult result)
     {
-        foreach (var error in errors)
+        foreach (var error in result.Errors)
         {
             ModelState.AddModelError(string.Empty, error.Description);
         }
@@ -654,7 +582,7 @@ public sealed class ExternalAuthenticationsController : AccountBaseController
     {
         CopyModelStateErrorsToTempData();
 
-        return RedirectToAction(nameof(AccountController.Login), typeof(AccountController).ControllerName(), new { returnUrl, externalLoginError = true });
+        return RedirectToAction(nameof(AccountController.Login), typeof(AccountController).ControllerName(), new { returnUrl });
     }
 
     private RedirectToActionResult RedirectToLogin()
@@ -678,17 +606,32 @@ public sealed class ExternalAuthenticationsController : AccountBaseController
         }
     }
 
+    private async Task<bool> AddConfirmEmailErrorAsync(IUser user)
+    {
+        if (_registrationOptions.UsersMustValidateEmail)
+        {
+            // Require that the users have a confirmed email before they can log on.
+            if (!await _userManager.IsEmailConfirmedAsync(user))
+            {
+                ModelState.AddModelError(string.Empty, S["You must confirm your email."]);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private async Task<string> GenerateUsernameAsync(ExternalLoginInfo info)
     {
         var ret = string.Concat("u", IdGenerator.GenerateId());
         var externalClaims = info?.Principal.GetSerializableClaims();
         var userNames = new Dictionary<Type, string>();
 
-        foreach (var externalLoginEventHandler in _externalLoginEventHandlers)
+        foreach (var item in _externalLoginHandlers)
         {
             try
             {
-                var userName = await externalLoginEventHandler.GenerateUserName(info.LoginProvider, externalClaims.ToArray());
+                var userName = await item.GenerateUserName(info.LoginProvider, externalClaims.ToArray());
                 if (!string.IsNullOrWhiteSpace(userName))
                 {
                     // Set the return value to the username generated by the first IExternalLoginHandler.
@@ -696,12 +639,12 @@ public sealed class ExternalAuthenticationsController : AccountBaseController
                     {
                         ret = userName;
                     }
-                    userNames.Add(externalLoginEventHandler.GetType(), userName);
+                    userNames.Add(item.GetType(), userName);
                 }
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "{ExternalLoginHandler} - IExternalLoginHandler.GenerateUserName threw an exception", externalLoginEventHandler.GetType());
+                _logger.LogError(ex, "{ExternalLoginHandler} - IExternalLoginHandler.GenerateUserName threw an exception", item.GetType());
             }
         }
 

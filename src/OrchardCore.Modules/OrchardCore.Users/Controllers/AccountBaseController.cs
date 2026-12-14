@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Localization;
 using OrchardCore.Users.Models;
 using OrchardCore.Workflows.Services;
 
@@ -11,7 +12,6 @@ public abstract class AccountBaseController : Controller
     protected async Task<IActionResult> LoggedInActionResultAsync(IUser user, string returnUrl = null, ExternalLoginInfo info = null)
     {
         var workflowManager = HttpContext.RequestServices.GetService<IWorkflowManager>();
-
         if (workflowManager != null && user is User u)
         {
             var input = new Dictionary<string, object>
@@ -19,13 +19,10 @@ public abstract class AccountBaseController : Controller
                 ["UserName"] = user.UserName,
                 ["ExternalClaims"] = info?.Principal?.GetSerializableClaims() ?? [],
                 ["Roles"] = u.RoleNames,
-                ["Provider"] = info?.LoginProvider,
+                ["Provider"] = info?.LoginProvider
             };
-
-            await workflowManager.TriggerEventAsync(
-                name: nameof(Workflows.Activities.UserLoggedInEvent),
-                input: input,
-                correlationId: u.UserId);
+            await workflowManager.TriggerEventAsync(nameof(Workflows.Activities.UserLoggedInEvent),
+                input: input, correlationId: u.UserId);
         }
 
         return RedirectToLocal(returnUrl);
@@ -47,5 +44,17 @@ public abstract class AccountBaseController : Controller
         {
             ModelState.AddModelError(string.Empty, errorMessage);
         }
+    }
+
+    protected bool AddUserEnabledError(IUser user, IStringLocalizer S)
+    {
+        if (user is not User localUser || !localUser.IsEnabled)
+        {
+            ModelState.AddModelError(string.Empty, S["The specified user is not allowed to sign in."]);
+
+            return true;
+        }
+
+        return false;
     }
 }

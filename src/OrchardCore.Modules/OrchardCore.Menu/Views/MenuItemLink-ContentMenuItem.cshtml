@@ -1,30 +1,15 @@
-@using Microsoft.AspNetCore.Authorization
-@using OrchardCore.Contents
-
-@inject IContentManager ContentManager
-@inject IAuthorizationService AuthorizationService
 @inject IOptions<AutorouteOptions> AutorouteOptions
+@using OrchardCore.ContentManagement
 
 @{
     ContentItem contentItem = Model.ContentItem;
-
-    if (!contentItem.TryGet<ContentMenuItemPart>(out var menuItemPart))
-    {
-        return;
-    }
-
-    string contentItemId = menuItemPart.ContentItem.Content.ContentMenuItemPart.SelectedContentItem.ContentItemIds[0];
-
+    var menuItemPart = contentItem.As<ContentMenuItemPart>();
     var routeValues = new RouteValueDictionary(AutorouteOptions.Value.GlobalRouteValues);
-
-    routeValues[AutorouteOptions.Value.ContentItemIdKey] = contentItemId;
-
+    routeValues[AutorouteOptions.Value.ContentItemIdKey] = menuItemPart.ContentItem.Content.ContentMenuItemPart.SelectedContentItem.ContentItemIds[0];
     var linkUrl = Url.RouteUrl(routeValues);
 
     TagBuilder tag = Tag(Model, "a");
-
     tag.Attributes["href"] = linkUrl;
-
     tag.InnerHtml.Append(contentItem.DisplayText);
 }
 

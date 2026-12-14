@@ -10,15 +10,12 @@ using OrchardCore.Mvc.ModelBinding;
 
 namespace OrchardCore.Layers.Drivers;
 
-public sealed class LayerMetadataWelder : ContentDisplayDriver
+public class LayerMetadataWelder : ContentDisplayDriver
 {
     private readonly ILayerService _layerService;
+    protected readonly IStringLocalizer S;
 
-    internal readonly IStringLocalizer S;
-
-    public LayerMetadataWelder(
-        ILayerService layerService,
-        IStringLocalizer<LayerMetadataWelder> stringLocalizer)
+    public LayerMetadataWelder(ILayerService layerService, IStringLocalizer<LayerMetadataWelder> stringLocalizer)
     {
         _layerService = layerService;
         S = stringLocalizer;
@@ -35,7 +32,9 @@ public sealed class LayerMetadataWelder : ContentDisplayDriver
 
     public override async Task<IDisplayResult> EditAsync(ContentItem model, BuildEditorContext context)
     {
-        if (!model.TryGet<LayerMetadata>(out var layerMetadata))
+        var layerMetadata = model.As<LayerMetadata>();
+
+        if (layerMetadata == null)
         {
             layerMetadata = new LayerMetadata();
             await context.Updater.TryUpdateModelAsync(layerMetadata, Prefix, m => m.Zone, m => m.Position);
@@ -56,7 +55,8 @@ public sealed class LayerMetadataWelder : ContentDisplayDriver
             shape.Title = model.DisplayText;
             shape.LayerMetadata = layerMetadata;
             shape.Layers = (await _layerService.GetLayersAsync()).Layers;
-        }).Location("Content:before");
+        })
+        .Location("Content:before");
     }
 
     public override async Task<IDisplayResult> UpdateAsync(ContentItem model, UpdateEditorContext context)
@@ -70,11 +70,6 @@ public sealed class LayerMetadataWelder : ContentDisplayDriver
             return null;
         }
 
-        if (string.IsNullOrEmpty(viewModel.Title))
-        {
-            context.Updater.ModelState.AddModelError(Prefix, nameof(viewModel.Title), S["Title is required field."]);
-        }
-
         if (string.IsNullOrEmpty(viewModel.LayerMetadata.Zone))
         {
             context.Updater.ModelState.AddModelError(Prefix, "LayerMetadata.Zone", S["Zone is missing"]);
@@ -82,10 +77,13 @@ public sealed class LayerMetadataWelder : ContentDisplayDriver
 
         if (string.IsNullOrEmpty(viewModel.LayerMetadata.Layer))
         {
-            context.Updater.ModelState.AddModelError(Prefix, "LayerMetadata.Layer", S["Layer is missing field."]);
+            context.Updater.ModelState.AddModelError(Prefix, "LayerMetadata.Layer", S["Layer is missing"]);
         }
 
-        model.Apply(viewModel.LayerMetadata);
+        if (context.Updater.ModelState.IsValid)
+        {
+            model.Apply(viewModel.LayerMetadata);
+        }
 
         model.DisplayText = viewModel.Title;
 

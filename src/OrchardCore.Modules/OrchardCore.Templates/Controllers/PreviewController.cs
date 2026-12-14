@@ -53,7 +53,7 @@ public sealed class PreviewController : Controller
         }
 
         // Mark request as a `Preview` request so that drivers / handlers or underlying services can be aware of an active preview mode.
-        HttpContext.Features.Set(ContentPreviewFeature.Instance);
+        HttpContext.Features.Set(new ContentPreviewFeature());
 
         var name = Request.Form["Name"];
         var content = Request.Form["Content"];
@@ -93,7 +93,7 @@ public sealed class PreviewController : Controller
             return NotFound();
         }
 
-        var model = await _contentItemDisplayManager.BuildDisplayAsync(contentItem, _updateModelAccessor.ModelUpdater, OrchardCoreConstants.DisplayType.Detail);
+        var model = await _contentItemDisplayManager.BuildDisplayAsync(contentItem, _updateModelAccessor.ModelUpdater, "Detail");
 
         return View(model);
     }

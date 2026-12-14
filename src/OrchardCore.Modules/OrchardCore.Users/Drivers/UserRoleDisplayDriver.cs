@@ -45,10 +45,10 @@ public sealed class UserRoleDisplayDriver : DisplayDriver<User>
     {
         return CombineAsync(
             Initialize<SummaryAdminUserViewModel>("UserRolesMeta", model => model.User = user)
-                .Location(OrchardCoreConstants.DisplayType.SummaryAdmin, "Description"),
+                .Location("SummaryAdmin", "Description"),
 
             Initialize<SummaryAdminUserViewModel>("UserRoles", model => model.User = user)
-                .Location(OrchardCoreConstants.DisplayType.DetailAdmin, "Content:10")
+                .Location("DetailAdmin", "Content:10")
         );
     }
 
@@ -75,10 +75,10 @@ public sealed class UserRoleDisplayDriver : DisplayDriver<User>
                 roleEntries.Add(roleEntry);
             }
 
-            model.Roles = roleEntries.OrderBy(role => role.Role).ToArray();
+            model.Roles = roleEntries.ToArray();
         })
         .Location("Content:1.10")
-        .RenderWhen(() => _authorizationService.AuthorizeAsync(_httpContextAccessor.HttpContext.User, UsersPermissions.EditUsers, user));
+        .RenderWhen(() => _authorizationService.AuthorizeAsync(_httpContextAccessor.HttpContext.User, CommonPermissions.EditUsers, user));
     }
 
     public override async Task<IDisplayResult> UpdateAsync(User user, UpdateEditorContext context)
@@ -140,12 +140,6 @@ public sealed class UserRoleDisplayDriver : DisplayDriver<User>
                 await _userRoleStore.RemoveFromRoleAsync(user, _userManager.NormalizeName(role), default);
             }
 
-            if (rolesToRemove.Count > 0)
-            {
-                // When roles are removed, the security stamp needs to be updated to invalidate existing authentication sessions.
-                await _userManager.UpdateSecurityStampAsync(user);
-            }
-
             // Add new roles.
             foreach (var role in accessibleAndSelectedRoleNames)
             {
@@ -166,7 +160,7 @@ public sealed class UserRoleDisplayDriver : DisplayDriver<User>
 
         foreach (var role in roles)
         {
-            if (await _authorizationService.AuthorizeAsync(_httpContextAccessor.HttpContext.User, UsersPermissions.AssignRoleToUsers, role))
+            if (await _authorizationService.AuthorizeAsync(_httpContextAccessor.HttpContext.User, CommonPermissions.AssignRoleToUsers, role))
             {
                 authorizedRoleNames.Add(role.RoleName);
             }

@@ -17,19 +17,19 @@ public sealed class TwoFactorMethodDisplayDriver : DisplayDriver<TwoFactorMethod
         {
             vm.Provider = model.Provider;
             vm.IsEnabled = model.IsEnabled;
-        }).Location(OrchardCoreConstants.DisplayType.SummaryAdmin, "Icon");
+        }).Location("SummaryAdmin", "Icon");
 
         var content = Initialize<TwoFactorMethod>($"TwoFactorMethod_{model.Provider}_Content", vm =>
         {
             vm.Provider = model.Provider;
             vm.IsEnabled = model.IsEnabled;
-        }).Location(OrchardCoreConstants.DisplayType.SummaryAdmin, "Content");
+        }).Location("SummaryAdmin", "Content");
 
         var actions = Initialize<TwoFactorMethod>($"TwoFactorMethod_{model.Provider}_Actions", vm =>
         {
             vm.Provider = model.Provider;
             vm.IsEnabled = model.IsEnabled;
-        }).Location(OrchardCoreConstants.DisplayType.SummaryAdmin, "Actions");
+        }).Location("SummaryAdmin", "Actions");
 
         return Combine(icon, content, actions);
     }

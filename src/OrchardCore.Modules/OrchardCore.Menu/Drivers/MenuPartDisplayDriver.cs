@@ -43,27 +43,21 @@ public sealed class MenuPartDisplayDriver : ContentPartDisplayDriver<MenuPart>
                 .Where(t => t.StereotypeEquals("MenuItem"))
                 .ToArray();
 
-            var menuItems = part.ContentItem.TryGet<MenuItemsListPart>(out var menuItemsListPart)
-                ? menuItemsListPart.MenuItems
-                : [];
-            var invalidMenuItemDescriptions = new List<string>();
+            var notify = false;
 
-            foreach (var menuItem in menuItems)
+            foreach (var menuItem in part.ContentItem.As<MenuItemsListPart>().MenuItems)
             {
                 if (!menuItemContentTypes.Any(c => c.Name == menuItem.ContentType))
                 {
                     _logger.LogWarning("The menu item content item with id {ContentItemId} has no matching {ContentType} content type definition.", menuItem.ContentItem.ContentItemId, menuItem.ContentItem.ContentType);
-                    invalidMenuItemDescriptions.Add($"{menuItem.ContentItem.ContentItemId} ({menuItem.ContentType})");
+                    await _notifier.WarningAsync(H["The menu item content item with id {0} has no matching {1} content type definition.", menuItem.ContentItem.ContentItemId, menuItem.ContentItem.ContentType]);
+                    notify = true;
                 }
             }
 
-            if (invalidMenuItemDescriptions.Count > 0)
+            if (notify)
             {
-                await _notifier.WarningAsync(H.Plural(
-                    invalidMenuItemDescriptions.Count,
-                    "The menu item content item {1} has no matching content type definition. Publishing this content item may erase created content. Fix any content type issues beforehand.",
-                    "The following menu item content items have no matching content type definitions: {1}. Publishing these content items may erase created content. Fix any content type issues beforehand.",
-                    string.Join(", ", invalidMenuItemDescriptions)));
+                await _notifier.WarningAsync(H["Publishing this content item may erase created content. Fix any content type issues beforehand."]);
             }
 
             model.MenuPart = part;
@@ -80,7 +74,9 @@ public sealed class MenuPartDisplayDriver : ContentPartDisplayDriver<MenuPart>
         {
             var menuItems = new JsonArray();
 
-            if (part.ContentItem.TryGet<MenuItemsListPart>(out var originalMenuItems))
+            var originalMenuItems = part.ContentItem.As<MenuItemsListPart>();
+
+            if (originalMenuItems is not null)
             {
                 var newHierarchy = JArray.Parse(model.Hierarchy);
 
@@ -108,13 +104,8 @@ public sealed class MenuPartDisplayDriver : ContentPartDisplayDriver<MenuPart>
 
         foreach (var index in indexes)
         {
-            if (menuItems == null)
-            {
-                return null;
-            }
-
             menuItem = menuItems.MenuItems[index];
-            _ = menuItem.TryGet<MenuItemsListPart>(out menuItems);
+            menuItems = menuItem.As<MenuItemsListPart>();
         }
 
         var newObj = JObject.FromObject(menuItem, JOptions.Default);
@@ -123,7 +114,7 @@ public sealed class MenuPartDisplayDriver : ContentPartDisplayDriver<MenuPart>
         {
             newObj[nameof(MenuItemsListPart)] = new JsonObject
             {
-                [nameof(MenuItemsListPart.MenuItems)] = new JsonArray(),
+                [nameof(MenuItemsListPart.MenuItems)] = new JsonArray()
             };
         }
 

@@ -1,10 +1,7 @@
 @using OrchardCore.ContentManagement
 @{
     ContentItem contentItem = Model.ContentItem;
-    if (!contentItem.TryGet<LinkMenuItemPart>(out var linkMenuItemPart))
-    {
-        return;
-    }
+    var linkMenuItemPart = contentItem.As<LinkMenuItemPart>();
 
     TagBuilder tag = Tag(Model, "a");
 

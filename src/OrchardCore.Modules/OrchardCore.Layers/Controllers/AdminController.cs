@@ -161,7 +161,7 @@ public sealed class AdminController : Controller
 
             await _layerService.UpdateAsync(layers);
 
-            return RedirectToAction(nameof(Edit), new { name = layer.Name, });
+            return RedirectToAction(nameof(Index));
         }
 
         return View(model);
@@ -288,7 +288,9 @@ public sealed class AdminController : Controller
             return NotFound();
         }
 
-        if (!contentItem.TryGet<LayerMetadata>(out var layerMetadata))
+        var layerMetadata = contentItem.As<LayerMetadata>();
+
+        if (layerMetadata == null)
         {
             return Forbid();
         }
@@ -307,7 +309,9 @@ public sealed class AdminController : Controller
             var publishedContentItem = await _contentManager.GetAsync(contentItemId, VersionOptions.Published);
             if (publishedContentItem != null)
             {
-                if (!publishedContentItem.TryGet(out layerMetadata))
+                layerMetadata = contentItem.As<LayerMetadata>();
+
+                if (layerMetadata == null)
                 {
                     return Forbid();
                 }

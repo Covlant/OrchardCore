@@ -43,7 +43,7 @@ public sealed class NodeController : Controller
 
     public async Task<IActionResult> List(string id)
     {
-        if (!await _authorizationService.AuthorizeAsync(User, AdminMenuPermissions.ManageAdminMenu))
+        if (!await _authorizationService.AuthorizeAsync(User, Permissions.ManageAdminMenu))
         {
             return Forbid();
         }
@@ -81,7 +81,7 @@ public sealed class NodeController : Controller
 
     public async Task<IActionResult> Create(string id, string type)
     {
-        if (!await _authorizationService.AuthorizeAsync(User, AdminMenuPermissions.ManageAdminMenu))
+        if (!await _authorizationService.AuthorizeAsync(User, Permissions.ManageAdminMenu))
         {
             return Forbid();
         }
@@ -106,7 +106,7 @@ public sealed class NodeController : Controller
             AdminNode = treeNode,
             AdminNodeId = treeNode.UniqueId,
             AdminNodeType = type,
-            Editor = await _displayManager.BuildEditorAsync(treeNode, updater: _updateModelAccessor.ModelUpdater, isNew: true, "", ""),
+            Editor = await _displayManager.BuildEditorAsync(treeNode, updater: _updateModelAccessor.ModelUpdater, isNew: true, "", "")
         };
 
         return View(model);
@@ -115,7 +115,7 @@ public sealed class NodeController : Controller
     [HttpPost]
     public async Task<IActionResult> Create(AdminNodeEditViewModel model)
     {
-        if (!await _authorizationService.AuthorizeAsync(User, AdminMenuPermissions.ManageAdminMenu))
+        if (!await _authorizationService.AuthorizeAsync(User, Permissions.ManageAdminMenu))
         {
             return Forbid();
         }
@@ -134,8 +134,6 @@ public sealed class NodeController : Controller
         {
             return NotFound();
         }
-
-        treeNode.MenuName = adminMenu.Name;
 
         var editor = await _displayManager.UpdateEditorAsync(treeNode, updater: _updateModelAccessor.ModelUpdater, isNew: true, "", "");
         editor.Properties["TreeNode"] = treeNode;
@@ -158,7 +156,7 @@ public sealed class NodeController : Controller
 
     public async Task<IActionResult> Edit(string id, string treeNodeId)
     {
-        if (!await _authorizationService.AuthorizeAsync(User, AdminMenuPermissions.ManageAdminMenu))
+        if (!await _authorizationService.AuthorizeAsync(User, Permissions.ManageAdminMenu))
         {
             return Forbid();
         }
@@ -186,7 +184,7 @@ public sealed class NodeController : Controller
             AdminNodeType = treeNode.GetType().Name,
             Priority = treeNode.Priority,
             Position = treeNode.Position,
-            Editor = await _displayManager.BuildEditorAsync(treeNode, updater: _updateModelAccessor.ModelUpdater, isNew: false, "", ""),
+            Editor = await _displayManager.BuildEditorAsync(treeNode, updater: _updateModelAccessor.ModelUpdater, isNew: false, "", "")
         };
 
         model.Editor.TreeNode = treeNode;
@@ -195,9 +193,9 @@ public sealed class NodeController : Controller
     }
 
     [HttpPost]
-    public async Task<IActionResult> Edit(AdminNodeEditViewModel model, string submit)
+    public async Task<IActionResult> Edit(AdminNodeEditViewModel model)
     {
-        if (!await _authorizationService.AuthorizeAsync(User, AdminMenuPermissions.ManageAdminMenu))
+        if (!await _authorizationService.AuthorizeAsync(User, Permissions.ManageAdminMenu))
         {
             return Forbid();
         }
@@ -217,8 +215,6 @@ public sealed class NodeController : Controller
             return NotFound();
         }
 
-        treeNode.MenuName = adminMenu.Name;
-
         var editor = await _displayManager.UpdateEditorAsync(treeNode, updater: _updateModelAccessor.ModelUpdater, isNew: false, "", "");
 
         if (ModelState.IsValid)
@@ -229,19 +225,7 @@ public sealed class NodeController : Controller
             await _adminMenuService.SaveAsync(adminMenu);
 
             await _notifier.SuccessAsync(H["Admin node updated successfully."]);
-
-            if (submit == "SaveAndContinue")
-            {
-                return RedirectToAction(nameof(Edit), new
-                {
-                    id = model.AdminMenuId,
-                    treeNodeId = model.AdminNodeId,
-                });
-            }
-            else
-            {
-                return RedirectToAction(nameof(List), new { id = model.AdminMenuId });
-            }
+            return RedirectToAction(nameof(List), new { id = model.AdminMenuId });
         }
 
         await _notifier.ErrorAsync(H["The admin node has validation errors."]);
@@ -254,7 +238,7 @@ public sealed class NodeController : Controller
     [HttpPost]
     public async Task<IActionResult> Delete(string id, string treeNodeId)
     {
-        if (!await _authorizationService.AuthorizeAsync(User, AdminMenuPermissions.ManageAdminMenu))
+        if (!await _authorizationService.AuthorizeAsync(User, Permissions.ManageAdminMenu))
         {
             return Forbid();
         }
@@ -289,7 +273,7 @@ public sealed class NodeController : Controller
     [HttpPost]
     public async Task<IActionResult> Toggle(string id, string treeNodeId)
     {
-        if (!await _authorizationService.AuthorizeAsync(User, AdminMenuPermissions.ManageAdminMenu))
+        if (!await _authorizationService.AuthorizeAsync(User, Permissions.ManageAdminMenu))
         {
             return Forbid();
         }
@@ -322,7 +306,7 @@ public sealed class NodeController : Controller
     public async Task<IActionResult> MoveNode(string treeId, string nodeToMoveId,
         string destinationNodeId, int position)
     {
-        if (!await _authorizationService.AuthorizeAsync(User, AdminMenuPermissions.ManageAdminMenu))
+        if (!await _authorizationService.AuthorizeAsync(User, Permissions.ManageAdminMenu))
         {
             return Forbid();
         }

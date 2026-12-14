@@ -2,7 +2,7 @@
 @using OrchardCore.Layers.Models
 
 @{
-    Model.Widget.TryGet<LayerMetadata>(out var layerMetadata);
+    var layerMetadata = Model.Widget.As<LayerMetadata>();
 }
 
 <div class="widget-container">

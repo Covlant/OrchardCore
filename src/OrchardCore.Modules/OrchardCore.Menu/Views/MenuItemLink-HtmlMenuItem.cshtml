@@ -1,10 +1,7 @@
 @using OrchardCore.ContentManagement
 @{
     ContentItem contentItem = Model.ContentItem;
-    if (!contentItem.TryGet<HtmlMenuItemPart>(out var htmlMenuItemPart))
-    {
-        return;
-    }
+    var htmlMenuItemPart = contentItem.As<HtmlMenuItemPart>();
 
     TagBuilder tag = Tag(Model, "a");
 
