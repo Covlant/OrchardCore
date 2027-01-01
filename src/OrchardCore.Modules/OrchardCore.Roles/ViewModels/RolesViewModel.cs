@@ -13,9 +13,8 @@ public class RoleEntry
 
     public string Description { get; set; }
 
-    [BindNever]
-    public bool IsSystemRole { get; set; }
+    public bool Selected { get; set; }
 
     [BindNever]
-    public bool IsAdminRole { get; set; }
+    public bool IsSystemRole { get; set; }
 }
